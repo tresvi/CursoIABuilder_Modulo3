@@ -17,6 +17,7 @@ export default function App() {
   const [win, setWin] = useState<TimeWindow>({ from: 0, to: 0 });
   const [markers, setMarkers] = useState<Marker[]>([]);
   const [showGrid, setShowGrid] = useState(true);
+  const [paperSpeed, setPaperSpeed] = useState(25); // mm/s (grilla ECG del eje X)
   const [mode, setMode] = useState<ChartMode>('mark');
   const [pendingCrop, setPendingCrop] = useState<{ from: number; to: number } | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -176,6 +177,13 @@ export default function App() {
           <input type="checkbox" checked={showGrid} onChange={(e) => setShowGrid(e.target.checked)} />
           Rejilla ECG
         </label>
+        <label className="check">
+          Velocidad
+          <select value={paperSpeed} onChange={(e) => setPaperSpeed(Number(e.target.value))}>
+            <option value={25}>25 mm/s</option>
+            <option value={50}>50 mm/s</option>
+          </select>
+        </label>
         <div className="modes">
           <ModeButton mode={mode} value="mark" set={setMode} label="Marcar" />
           <ModeButton mode={mode} value="zoom" set={setMode} label="Zoom" />
@@ -203,6 +211,7 @@ export default function App() {
                 window={win}
                 markers={markers}
                 showGrid={showGrid}
+                paperSpeed={paperSpeed}
                 mode={mode}
                 pendingRange={pendingCrop}
                 onMark={handleMark}

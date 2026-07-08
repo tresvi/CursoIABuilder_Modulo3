@@ -8,6 +8,8 @@ interface Props {
   window: TimeWindow;
   markers: Marker[];
   showGrid: boolean;
+  /** Velocidad de papel en mm/s (25 o 50): define los pasos de la grilla en el eje X. */
+  paperSpeed?: number;
   mode: ChartMode;
   /** Rango de un recorte pendiente de confirmación: se resalta hasta aceptar/cancelar. */
   pendingRange?: { from: number; to: number } | null;
@@ -75,6 +77,23 @@ function niceStep(raw: number): number {
   return nice * mag;
 }
 
+/** Múltiplos de `step` dentro de [min, max] — posiciones de la grilla ECG. */
+function gridValues(min: number, max: number, step: number): number[] {
+  const out: number[] = [];
+  const start = Math.ceil(min / step - 1e-9) * step;
+  for (let v = start; v <= max + 1e-9; v += step) out.push(v);
+  return out;
+}
+
+// Grilla de papel ECG: subdivisión 1 mm, división 5 mm. El eje X depende de la velocidad de
+// papel (mm/s); el eje Y usa ganancia estándar 10 mm/mV → 0.1 mV por mm.
+const MM_PER_SMALL = 1;
+const MM_PER_LARGE = 5;
+const MV_PER_MM = 0.1; // ganancia 10 mm/mV
+const GRID_MIN_PX = 4; // por debajo de esta separación, el nivel no se dibuja
+const GRID_MINOR = '#fbe7e7';
+const GRID_MAJOR = '#f0c4c4';
+
 const RULER_SVG =
   "<svg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 24 24' fill='white' stroke='black' stroke-width='1.5'><rect x='2' y='8' width='20' height='8' rx='1'/><path d='M6 8v3M10 8v4M14 8v3M18 8v4'/></svg>";
 const SCISSORS_SVG =
@@ -116,6 +135,7 @@ export function EcgChart({
   window: win,
   markers,
   showGrid,
+  paperSpeed = 25,
   mode,
   pendingRange,
   onMark,
@@ -150,24 +170,43 @@ export function EcgChart({
     const xTicks = ticks(g.from, g.to, 6);
     const yTicks = ticks(g.yMin, g.yMax, 5);
 
-    // Rejilla ECG.
+    // Grilla de papel ECG (subdivisiones finas + divisiones gruesas).
     if (showGrid) {
-      ctx.strokeStyle = '#f4c9c9';
-      ctx.lineWidth = 1;
-      for (const t of xTicks) {
+      const pxPerT = g.plotW / (g.to - g.from || 1);
+      const pxPerV = g.plotH / (g.yMax - g.yMin || 1);
+      // Pasos en unidades reales: X según velocidad de papel; Y con ganancia estándar.
+      const secPerMm = 1 / paperSpeed;
+      const xMinor = MM_PER_SMALL * secPerMm;
+      const xMajor = MM_PER_LARGE * secPerMm;
+      const yMinor = MM_PER_SMALL * MV_PER_MM;
+      const yMajor = MM_PER_LARGE * MV_PER_MM;
+
+      const vLine = (t: number) => {
         const x = tToX(g, t);
         ctx.beginPath();
         ctx.moveTo(x, g.top);
         ctx.lineTo(x, g.top + g.plotH);
         ctx.stroke();
-      }
-      for (const v of yTicks) {
+      };
+      const hLine = (v: number) => {
         const y = vToY(g, v);
         ctx.beginPath();
         ctx.moveTo(g.left, y);
         ctx.lineTo(g.left + g.plotW, y);
         ctx.stroke();
-      }
+      };
+
+      // Subdivisiones (finas), solo si quedan legibles.
+      ctx.strokeStyle = GRID_MINOR;
+      ctx.lineWidth = 1;
+      if (xMinor * pxPerT >= GRID_MIN_PX) for (const t of gridValues(g.from, g.to, xMinor)) vLine(t);
+      if (yMinor * pxPerV >= GRID_MIN_PX) for (const v of gridValues(g.yMin, g.yMax, yMinor)) hLine(v);
+
+      // Divisiones (gruesas), por encima de las finas.
+      ctx.strokeStyle = GRID_MAJOR;
+      ctx.lineWidth = 1.3;
+      if (xMajor * pxPerT >= GRID_MIN_PX) for (const t of gridValues(g.from, g.to, xMajor)) vLine(t);
+      if (yMajor * pxPerV >= GRID_MIN_PX) for (const v of gridValues(g.yMin, g.yMax, yMajor)) hLine(v);
     }
 
     // Ejes + escalas numéricas.
@@ -237,7 +276,7 @@ export function EcgChart({
         ctx.fillText(m.label, x + 3, g.top + 2);
       }
     }
-  }, [signal, win, markers, showGrid, width, height]);
+  }, [signal, win, markers, showGrid, paperSpeed, width, height]);
 
   // --- Canvas overlay (interacción de arrastre) ---
   useEffect(() => {
