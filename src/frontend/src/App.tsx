@@ -20,6 +20,8 @@ export default function App() {
   const [paperSpeed, setPaperSpeed] = useState(25); // mm/s (grilla ECG del eje X)
   const [mode, setMode] = useState<ChartMode>('mark');
   const [pendingCrop, setPendingCrop] = useState<{ from: number; to: number } | null>(null);
+  const [pendingMarker, setPendingMarker] = useState<{ t: number } | null>(null);
+  const [markerText, setMarkerText] = useState('');
   const [dirty, setDirty] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -69,9 +71,40 @@ export default function App() {
     }
   }
 
+  // El texto del marcador se pide en un diálogo aparte; no se coloca hasta confirmar.
   function handleMark(t: number) {
-    setMarkers((m) => addMarker(m, t));
+    setMarkerText('');
+    setPendingMarker({ t });
+  }
+
+  function confirmMarker() {
+    if (!pendingMarker) return;
+    setMarkers((m) => addMarker(m, pendingMarker.t, markerText.trim()));
     setDirty(true);
+    setPendingMarker(null);
+  }
+
+  function cancelMarker() {
+    setPendingMarker(null);
+  }
+
+  function handlePan(deltaSeconds: number) {
+    if (!signal) return;
+    const full = fullWindow(signal);
+    setWin((w) => {
+      const span = w.to - w.from;
+      let from = w.from + deltaSeconds;
+      let to = w.to + deltaSeconds;
+      if (from < full.from) {
+        from = full.from;
+        to = full.from + span;
+      }
+      if (to > full.to) {
+        to = full.to;
+        from = full.to - span;
+      }
+      return { from, to };
+    });
   }
 
   function handleZoom(from: number, to: number) {
@@ -186,6 +219,7 @@ export default function App() {
         </label>
         <div className="modes">
           <ModeButton mode={mode} value="mark" set={setMode} label="Marcar" />
+          <ModeButton mode={mode} value="pan" set={setMode} label="Mover" />
           <ModeButton mode={mode} value="zoom" set={setMode} label="Zoom" />
           <ModeButton mode={mode} value="ruler" set={setMode} label="Regla" />
           <ModeButton mode={mode} value="crop" set={setMode} label="Recorte" />
@@ -214,7 +248,9 @@ export default function App() {
                 paperSpeed={paperSpeed}
                 mode={mode}
                 pendingRange={pendingCrop}
+                provisionalMarkT={pendingMarker?.t ?? null}
                 onMark={handleMark}
+                onPan={handlePan}
                 onZoomRange={handleZoom}
                 onCropRange={handleCrop}
               />
@@ -267,12 +303,43 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {pendingMarker && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="marker-title">
+          <div className="modal">
+            <h3 id="marker-title">Nuevo marcador</h3>
+            <p>
+              Se colocará un marcador en <strong>{pendingMarker.t.toFixed(3)} s</strong>. Podés
+              asociarle un texto (opcional):
+            </p>
+            <input
+              type="text"
+              autoFocus
+              value={markerText}
+              placeholder="Texto del marcador (opcional)…"
+              onChange={(e) => setMarkerText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') confirmMarker();
+                if (e.key === 'Escape') cancelMarker();
+              }}
+              aria-label="Texto del marcador"
+            />
+            <div className="modal-actions">
+              <button onClick={cancelMarker}>Cancelar</button>
+              <button className="primary" onClick={confirmMarker}>
+                Aceptar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 const TOOL_HINTS: Record<ChartMode, string> = {
-  mark: 'Marcar: hacé clic en el gráfico para anclar un evento.',
+  mark: 'Marcar: hacé clic en el gráfico; se te pedirá el texto del marcador.',
+  pan: 'Mover: arrastrá para desplazar el contenido dentro de la ventana (con zoom aplicado).',
   zoom: 'Zoom: arrastrá horizontalmente para acercar ese rango de tiempo.',
   ruler: 'Regla: arrastrá para medir Δt y Δamplitud; al soltar, la medición desaparece.',
   crop: 'Recorte: arrastrá horizontalmente para recortar la señal a ese rango de tiempo.',

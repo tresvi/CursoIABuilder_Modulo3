@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { EcgSignal, Marker, TimeWindow } from './types';
 
-export type ChartMode = 'mark' | 'zoom' | 'ruler' | 'crop';
+export type ChartMode = 'mark' | 'pan' | 'zoom' | 'ruler' | 'crop';
 
 interface Props {
   signal: EcgSignal;
@@ -13,7 +13,10 @@ interface Props {
   mode: ChartMode;
   /** Rango de un recorte pendiente de confirmación: se resalta hasta aceptar/cancelar. */
   pendingRange?: { from: number; to: number } | null;
+  /** Instante de un marcador pendiente de confirmación: se muestra una línea provisional. */
+  provisionalMarkT?: number | null;
   onMark: (t: number) => void;
+  onPan: (deltaSeconds: number) => void;
   onZoomRange: (from: number, to: number) => void;
   onCropRange: (from: number, to: number) => void;
   width?: number;
@@ -105,6 +108,8 @@ function svgCursor(svg: string, hx: number, hy: number): string {
 
 function cursorFor(mode: ChartMode): string {
   switch (mode) {
+    case 'pan':
+      return 'grab';
     case 'zoom':
       return 'zoom-in';
     case 'ruler':
@@ -138,7 +143,9 @@ export function EcgChart({
   paperSpeed = 25,
   mode,
   pendingRange,
+  provisionalMarkT,
   onMark,
+  onPan,
   onZoomRange,
   onCropRange,
   width = 900,
@@ -147,6 +154,7 @@ export function EcgChart({
   const baseRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
   const geomRef = useRef<Geom>(computeGeom(signal, win, width, height));
+  const panRef = useRef<{ lastX: number } | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
 
   // --- Canvas base ---
@@ -306,6 +314,18 @@ export function EcgChart({
       ctx.setLineDash([]);
     }
 
+    // Marcador pendiente de confirmación: línea provisional en el instante elegido.
+    if (provisionalMarkT != null && provisionalMarkT >= g.from && provisionalMarkT <= g.to) {
+      const x = tToX(g, provisionalMarkT);
+      ctx.strokeStyle = '#e08a2b';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x, g.top);
+      ctx.lineTo(x, g.top + g.plotH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     if (!drag) return;
 
     const xa = Math.min(drag.x0, drag.x1);
@@ -349,7 +369,7 @@ export function EcgChart({
       ctx.textBaseline = 'middle';
       ctx.fillText(label, lx, ly - 3);
     }
-  }, [drag, mode, pendingRange, width, height]);
+  }, [drag, mode, pendingRange, provisionalMarkT, width, height]);
 
   // --- Mouse ---
   function localPos(e: React.MouseEvent<HTMLCanvasElement>): { x: number; y: number } {
@@ -360,16 +380,29 @@ export function EcgChart({
   function onMouseDown(e: React.MouseEvent<HTMLCanvasElement>) {
     if (mode === 'mark') return;
     const { x, y } = localPos(e);
+    if (mode === 'pan') {
+      panRef.current = { lastX: x };
+      return;
+    }
     setDrag({ x0: x, y0: y, x1: x, y1: y });
   }
 
   function onMouseMove(e: React.MouseEvent<HTMLCanvasElement>) {
-    if (!drag) return;
     const { x, y } = localPos(e);
+    if (mode === 'pan' && panRef.current) {
+      const g = geomRef.current;
+      const dx = x - panRef.current.lastX;
+      panRef.current.lastX = x;
+      // Arrastrar hacia la derecha revela tiempos anteriores: la ventana se corre a la izquierda.
+      onPan(-dx * ((g.to - g.from) / (g.plotW || 1)));
+      return;
+    }
+    if (!drag) return;
     setDrag({ ...drag, x1: x, y1: y });
   }
 
   function finishDrag() {
+    panRef.current = null;
     if (!drag) return;
     const g = geomRef.current;
     if (Math.abs(drag.x1 - drag.x0) >= 3 && (mode === 'zoom' || mode === 'crop')) {

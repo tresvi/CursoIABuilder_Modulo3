@@ -249,6 +249,15 @@ button:disabled {
   line-height: 1.45;
 }
 
+.modal input[type='text'] {
+  width: 100%;
+  padding: 8px;
+  margin: 0 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 0.95rem;
+}
+
 .modal-actions {
   display: flex;
   justify-content: flex-end;
