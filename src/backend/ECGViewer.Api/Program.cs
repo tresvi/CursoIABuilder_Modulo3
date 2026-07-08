@@ -1,4 +1,3 @@
-using ECGViewer.Api.Auth;
 using ECGViewer.Api.Data;
 using ECGViewer.Api.Dsp;
 using ECGViewer.Api.Excel;
@@ -9,7 +8,6 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite(builder.Configuration.GetConnectionString("Default") ?? "Data Source=ecgviewer.db"));
-builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<StudyService>();
 
 builder.Services.AddCors(options => options.AddDefaultPolicy(p =>
@@ -19,50 +17,13 @@ builder.Services.AddCors(options => options.AddDefaultPolicy(p =>
 
 var app = builder.Build();
 
-// Crea el esquema si no existe (SQLite local; RNF-05 usuarios/sesiones).
+// Crea el esquema si no existe (SQLite local para estudios guardados).
 using (var scope = app.Services.CreateScope())
     scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreated();
 
 app.UseCors();
 
-// ---- Helpers de autenticación ----
-static string? BearerToken(HttpContext ctx)
-{
-    var header = ctx.Request.Headers.Authorization.ToString();
-    return header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
-        ? header["Bearer ".Length..].Trim()
-        : null;
-}
-
-async Task<int?> CurrentUserId(HttpContext ctx, AuthService auth) =>
-    await auth.ValidateAsync(BearerToken(ctx));
-
-// ---- Auth (RF-16, AC-19) ----
-var authGroup = app.MapGroup("/api/auth");
-
-authGroup.MapPost("/register", async (CredentialsDto dto, AuthService auth) =>
-{
-    var result = await auth.RegisterAsync(dto.Email, dto.Password);
-    return result.Ok
-        ? Results.Ok(new { token = result.Token })
-        : Results.BadRequest(new { error = result.Error });
-});
-
-authGroup.MapPost("/login", async (CredentialsDto dto, AuthService auth) =>
-{
-    var result = await auth.LoginAsync(dto.Email, dto.Password);
-    return result.Ok
-        ? Results.Ok(new { token = result.Token })
-        : Results.Json(new { error = result.Error }, statusCode: StatusCodes.Status401Unauthorized);
-});
-
-authGroup.MapPost("/logout", async (HttpContext ctx, AuthService auth) =>
-{
-    await auth.LogoutAsync(BearerToken(ctx));
-    return Results.Ok();
-});
-
-// ---- Filtros DSP (RF-10, AC-12). Stateless; no requiere sesión. ----
+// ---- Filtros DSP (RF-10, AC-12). Stateless. ----
 app.MapPost("/api/filters/apply", (FilterRequest req) =>
 {
     if (!FilterTypeParser.TryParse(req.Type, out var type))
@@ -109,46 +70,31 @@ app.MapPost("/api/excel/import", async (HttpRequest request) =>
     }
 });
 
-// ---- Estudios con aislamiento por usuario (RF-15, RF-17, AC-18, AC-20) ----
+// ---- Estudios guardados (RF-15). Libre acceso: sin usuarios. ----
 var studies = app.MapGroup("/api/studies");
 
-studies.MapGet("", async (HttpContext ctx, AuthService auth, StudyService svc) =>
-{
-    var userId = await CurrentUserId(ctx, auth);
-    if (userId is null) return Results.Unauthorized();
-    return Results.Ok(await svc.ListAsync(userId.Value));
-});
+studies.MapGet("", async (StudyService svc) => Results.Ok(await svc.ListAsync()));
 
-studies.MapGet("/{id:int}", async (int id, HttpContext ctx, AuthService auth, StudyService svc) =>
+studies.MapGet("/{id:int}", async (int id, StudyService svc) =>
 {
-    var userId = await CurrentUserId(ctx, auth);
-    if (userId is null) return Results.Unauthorized();
-    var study = await svc.GetAsync(userId.Value, id);
-    // Un estudio ajeno es indistinguible de uno inexistente (AC-20).
+    var study = await svc.GetAsync(id);
     return study is null
         ? Results.NotFound()
         : Results.Ok(new { id = study.Id, name = study.Name, payload = study.PayloadJson, updatedAtUtc = study.UpdatedAtUtc });
 });
 
-studies.MapPost("", async (SaveStudyDto dto, HttpContext ctx, AuthService auth, StudyService svc) =>
+studies.MapPost("", async (SaveStudyDto dto, StudyService svc) =>
 {
-    var userId = await CurrentUserId(ctx, auth);
-    if (userId is null) return Results.Unauthorized();
-    var study = await svc.SaveAsync(userId.Value, dto.Name, dto.Payload ?? "{}");
+    var study = await svc.SaveAsync(dto.Name, dto.Payload ?? "{}");
     return Results.Ok(new { id = study.Id, name = study.Name, updatedAtUtc = study.UpdatedAtUtc });
 });
 
-studies.MapDelete("/{id:int}", async (int id, HttpContext ctx, AuthService auth, StudyService svc) =>
-{
-    var userId = await CurrentUserId(ctx, auth);
-    if (userId is null) return Results.Unauthorized();
-    return await svc.DeleteAsync(userId.Value, id) ? Results.NoContent() : Results.NotFound();
-});
+studies.MapDelete("/{id:int}", async (int id, StudyService svc) =>
+    await svc.DeleteAsync(id) ? Results.NoContent() : Results.NotFound());
 
 app.Run();
 
 // DTOs de transporte
-record CredentialsDto(string Email, string Password);
 record ExcelExportDto(double[] Time, double[] Value);
 record SaveStudyDto(string Name, string? Payload);
 

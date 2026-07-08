@@ -1,29 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import './App.css';
 import * as api from './api/client';
-import { EcgChart } from './ecg/EcgChart';
+import { EcgChart, type ChartMode } from './ecg/EcgChart';
 import { parseEcgCsv, SignalFormatError } from './ecg/parseEcgCsv';
 import { computeMetrics } from './ecg/metrics';
 import { addMarker, editMarkerLabel, removeMarker } from './ecg/markers';
-import { crop, fullWindow, measure, sampleRateHz, zoomTo } from './ecg/tools';
+import { crop, fullWindow, sampleRateHz, zoomTo } from './ecg/tools';
 import type { EcgSignal, FilterSpec, Marker, TimeWindow } from './ecg/types';
-import { AuthPanel } from './components/AuthPanel';
 import { FilterPanel } from './components/FilterPanel';
 import { MetricsPanel } from './components/MetricsPanel';
 import { MarkersPanel } from './components/MarkersPanel';
 
-type Mode = 'mark' | 'ruler' | 'crop';
-
 export default function App() {
-  const [authed, setAuthed] = useState(() => !!api.loadToken());
-
   const [original, setOriginal] = useState<EcgSignal | null>(null);
   const [signal, setSignal] = useState<EcgSignal | null>(null);
   const [win, setWin] = useState<TimeWindow>({ from: 0, to: 0 });
   const [markers, setMarkers] = useState<Marker[]>([]);
   const [showGrid, setShowGrid] = useState(true);
-  const [mode, setMode] = useState<Mode>('mark');
-  const [rulerPoints, setRulerPoints] = useState<{ t: number; v: number }[]>([]);
+  const [mode, setMode] = useState<ChartMode>('mark');
+  const [pendingCrop, setPendingCrop] = useState<{ from: number; to: number } | null>(null);
   const [dirty, setDirty] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -54,7 +49,6 @@ export default function App() {
     setSignal(sig);
     setWin(fullWindow(sig));
     setMarkers([]);
-    setRulerPoints([]);
     setDirty(false);
     setError(null);
     setStatus(`Señal cargada: ${sig.time.length} muestras.`);
@@ -74,25 +68,39 @@ export default function App() {
     }
   }
 
-  function onPick(t: number, v: number) {
-    if (!signal) return;
-    if (mode === 'mark') {
-      setMarkers((m) => addMarker(m, t));
-      setDirty(true);
-    } else {
-      // regla y recorte usan hasta dos puntos
-      setRulerPoints((pts) => (pts.length >= 2 ? [{ t, v }] : [...pts, { t, v }]));
-    }
+  function handleMark(t: number) {
+    setMarkers((m) => addMarker(m, t));
+    setDirty(true);
   }
 
-  function doCrop() {
-    if (!signal || rulerPoints.length < 2) return;
-    const cropped = crop(signal, rulerPoints[0].t, rulerPoints[1].t);
+  function handleZoom(from: number, to: number) {
+    if (!signal) return;
+    setWin(zoomTo(signal, from, to));
+  }
+
+  // El recorte NO se aplica de inmediato: se deja pendiente y se pide confirmación (AC-11).
+  function handleCrop(from: number, to: number) {
+    if (!signal) return;
+    setPendingCrop({ from, to });
+  }
+
+  function confirmCrop() {
+    if (!signal || !pendingCrop) return;
+    const cropped = crop(signal, pendingCrop.from, pendingCrop.to);
+    setPendingCrop(null);
+    if (cropped.time.length === 0) {
+      setError('El rango seleccionado no contiene muestras.');
+      return;
+    }
     setSignal(cropped);
     setWin(fullWindow(cropped));
-    setRulerPoints([]);
     setDirty(true);
     setStatus(`Recorte aplicado: ${cropped.time.length} muestras.`);
+  }
+
+  function cancelCrop() {
+    setPendingCrop(null);
+    setStatus('Recorte cancelado. La señal no se modificó.');
   }
 
   async function applyFilter(spec: FilterSpec) {
@@ -139,31 +147,12 @@ export default function App() {
     URL.revokeObjectURL(url);
   }
 
-  const rulerMeasure = rulerPoints.length === 2 ? measure(rulerPoints[0], rulerPoints[1]) : null;
-
-  if (!authed) {
-    return (
-      <div className="app auth-screen">
-        <h1>ECGViewer</h1>
-        <AuthPanel onAuth={() => setAuthed(true)} />
-      </div>
-    );
-  }
-
   return (
     <div className="app">
       <header className="topbar">
         <h1>ECGViewer</h1>
         <div className="spacer" />
         {dirty && <span className="dirty-badge">● cambios sin guardar</span>}
-        <button
-          onClick={async () => {
-            await api.logout();
-            setAuthed(false);
-          }}
-        >
-          Salir
-        </button>
       </header>
 
       <div className="toolbar">
@@ -172,7 +161,12 @@ export default function App() {
           type="file"
           accept=".csv,.xlsx"
           style={{ display: 'none' }}
-          onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) onFile(f);
+            // Permite volver a cargar el mismo archivo (el onChange no dispara si el value no cambia).
+            e.target.value = '';
+          }}
         />
         <button onClick={() => fileRef.current?.click()}>Cargar CSV/XLSX</button>
         <button onClick={() => signal && setWin(fullWindow(signal))} disabled={!signal}>
@@ -184,14 +178,10 @@ export default function App() {
         </label>
         <div className="modes">
           <ModeButton mode={mode} value="mark" set={setMode} label="Marcar" />
+          <ModeButton mode={mode} value="zoom" set={setMode} label="Zoom" />
           <ModeButton mode={mode} value="ruler" set={setMode} label="Regla" />
           <ModeButton mode={mode} value="crop" set={setMode} label="Recorte" />
         </div>
-        {mode === 'crop' && (
-          <button onClick={doCrop} disabled={rulerPoints.length < 2}>
-            Aplicar recorte
-          </button>
-        )}
         <div className="spacer" />
         <button onClick={save} disabled={!signal}>
           Guardar
@@ -213,15 +203,13 @@ export default function App() {
                 window={win}
                 markers={markers}
                 showGrid={showGrid}
-                rulerPoints={rulerPoints}
-                onPickTime={onPick}
+                mode={mode}
+                pendingRange={pendingCrop}
+                onMark={handleMark}
+                onZoomRange={handleZoom}
+                onCropRange={handleCrop}
               />
-              <ZoomBar signal={signal} window={win} onZoom={setWin} />
-              {(mode === 'ruler' || mode === 'crop') && rulerMeasure && (
-                <p className="ruler-readout">
-                  Δt = {rulerMeasure.dt.toFixed(3)} s · Δamplitud = {rulerMeasure.dv.toFixed(3)} mV
-                </p>
-              )}
+              <p className="tool-hint">{TOOL_HINTS[mode]}</p>
             </>
           ) : (
             <p className="hint">Cargá un archivo CSV o XLSX de un canal para comenzar.</p>
@@ -249,9 +237,37 @@ export default function App() {
           />
         </aside>
       </div>
+
+      {pendingCrop && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="crop-title">
+          <div className="modal">
+            <h3 id="crop-title">Confirmar recorte</h3>
+            <p>
+              Se recortará la señal al rango{' '}
+              <strong>
+                [{pendingCrop.from.toFixed(3)}, {pendingCrop.to.toFixed(3)}] s
+              </strong>
+              . Los datos fuera de la selección se descartarán. ¿Aceptás los cambios?
+            </p>
+            <div className="modal-actions">
+              <button onClick={cancelCrop}>Cancelar</button>
+              <button className="primary" onClick={confirmCrop}>
+                Aceptar recorte
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+
+const TOOL_HINTS: Record<ChartMode, string> = {
+  mark: 'Marcar: hacé clic en el gráfico para anclar un evento.',
+  zoom: 'Zoom: arrastrá horizontalmente para acercar ese rango de tiempo.',
+  ruler: 'Regla: arrastrá para medir Δt y Δamplitud; al soltar, la medición desaparece.',
+  crop: 'Recorte: arrastrá horizontalmente para recortar la señal a ese rango de tiempo.',
+};
 
 function ModeButton({
   mode,
@@ -259,57 +275,14 @@ function ModeButton({
   set,
   label,
 }: {
-  mode: Mode;
-  value: Mode;
-  set: (m: Mode) => void;
+  mode: ChartMode;
+  value: ChartMode;
+  set: (m: ChartMode) => void;
   label: string;
 }) {
   return (
     <button className={mode === value ? 'active' : ''} onClick={() => set(value)}>
       {label}
     </button>
-  );
-}
-
-/** Control de zoom por rango sobre el eje temporal. */
-function ZoomBar({
-  signal,
-  window,
-  onZoom,
-}: {
-  signal: EcgSignal;
-  window: TimeWindow;
-  onZoom: (w: TimeWindow) => void;
-}) {
-  const full = fullWindow(signal);
-  const step = (full.to - full.from) / 1000 || 0.001;
-  return (
-    <div className="zoombar">
-      <label>
-        Desde
-        <input
-          type="range"
-          min={full.from}
-          max={full.to}
-          step={step}
-          value={window.from}
-          onChange={(e) => onZoom(zoomTo(signal, Number(e.target.value), window.to))}
-        />
-      </label>
-      <label>
-        Hasta
-        <input
-          type="range"
-          min={full.from}
-          max={full.to}
-          step={step}
-          value={window.to}
-          onChange={(e) => onZoom(zoomTo(signal, window.from, Number(e.target.value)))}
-        />
-      </label>
-      <span className="range-readout">
-        [{window.from.toFixed(2)}, {window.to.toFixed(2)}] s
-      </span>
-    </div>
   );
 }
